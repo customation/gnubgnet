@@ -28,6 +28,7 @@ public sealed class TurnSynchronousRolloutEngine
     private readonly IBatchNeuralNetwork _contactNet;
     private readonly IBatchNeuralNetwork _raceNet;
     private readonly IBatchNeuralNetwork _crashedNet;
+    private readonly BreadthFirstEvaluator? _bfsEvaluator;
 
     public TurnSynchronousRolloutEngine(
         IPositionEvaluator evaluator,
@@ -43,13 +44,19 @@ public sealed class TurnSynchronousRolloutEngine
         _contactNet = contactNet;
         _raceNet = raceNet;
         _crashedNet = crashedNet;
+        if (evaluator is Evaluator concreteEval)
+        {
+            _bfsEvaluator = new BreadthFirstEvaluator(
+                concreteEval, moveGen, inputCalc,
+                contactNet, raceNet, crashedNet, useReducedDice: true);
+        }
     }
 
     /// <summary>
     /// Run a turn-synchronous money-game rollout.
     /// Returns averaged probabilities over all trials [5 outputs].
     /// </summary>
-    public float[] RunRollout(Board startBoard, int numTrials, int maxTurns = 400, int? seed = null)
+    public float[] RunRollout(Board startBoard, int numTrials, int maxTurns = 400, int? seed = null, int chequerPlies = 0)
     {
         var rng = new MersenneTwister(seed.HasValue ? (uint)seed.Value : (uint)Environment.TickCount);
 
@@ -75,7 +82,7 @@ public sealed class TurnSynchronousRolloutEngine
 
             if (activeCount == 0) break;
 
-            ProcessTurn(trials, rng, turn);
+            ProcessTurn(trials, rng, turn, chequerPlies);
         }
 
         // Handle trials that didn't finish (truncation): evaluate at 0-ply
@@ -94,7 +101,7 @@ public sealed class TurnSynchronousRolloutEngine
         return result;
     }
 
-    private void ProcessTurn(TrialState[] trials, MersenneTwister rng, int turn)
+    private void ProcessTurn(TrialState[] trials, MersenneTwister rng, int turn, int chequerPlies)
     {
         int fMove = turn & 1; // 0 = player 0 on roll
 
@@ -125,86 +132,116 @@ public sealed class TurnSynchronousRolloutEngine
 
         if (activeTrials.Count == 0) return;
 
-        // Step 2: Generate moves for all active trials (CPU, branchy)
-        var candidateGroups = new List<(int TrialIdx, List<Board> Candidates)>();
-        var forcedMoves = new List<(int TrialIdx, Board Board)>();
-
-        for (int i = 0; i < activeTrials.Count; i++)
+        if (chequerPlies > 0)
         {
-            int t = activeTrials[i];
-            var (d0, d1) = diceRolls[i];
-            var ml = _moveGen.GenerateMoves(trials[t].Board, d0, d1);
+            // N-ply with red dice BFS: batched leaf evals + reduced dice sampling
+            var ec = new EvalContext
+            {
+                Cubeful = false,
+                Plies = chequerPlies,
+                UsePrune = chequerPlies >= 2,
+                Deterministic = true,
+            };
 
-            if (ml.Moves.Count <= 1)
+            for (int i = 0; i < activeTrials.Count; i++)
             {
-                // Forced or no move — no evaluation needed
-                Board newBoard;
-                if (ml.Moves.Count == 0)
-                    newBoard = trials[t].Board.Clone();
+                int t = activeTrials[i];
+                var (d0, d1) = diceRolls[i];
+                var ml = new MoveList();
+                (_bfsEvaluator ?? throw new InvalidOperationException(
+                    "BFS evaluator not available — chequerPlies > 0 requires a concrete Evaluator"))
+                    .FindnSaveBestMoves(ml, trials[t].Board, d0, d1, ec);
+
+                if (ml.Moves.Count > 0 && ml.BestIndex >= 0)
+                {
+                    var newBoard = PositionId.FromKey(ml.Moves[ml.BestIndex].Key);
+                    newBoard.SwapSides();
+                    trials[t].Board = newBoard;
+                }
                 else
-                    newBoard = PositionId.FromKey(ml.Moves[0].Key);
-                newBoard.SwapSides();
-                forcedMoves.Add((t, newBoard));
-            }
-            else
-            {
-                // Multiple candidates need evaluation
-                var boards = new List<Board>(ml.Moves.Count);
-                foreach (var move in ml.Moves)
-                    boards.Add(PositionId.FromKey(move.Key).Swapped());
-                candidateGroups.Add((t, boards));
+                {
+                    var newBoard = trials[t].Board.Clone();
+                    newBoard.SwapSides();
+                    trials[t].Board = newBoard;
+                }
             }
         }
-
-        // Step 3: Batch evaluate ALL candidates across ALL trials
-        if (candidateGroups.Count > 0)
+        else
         {
-            // Flatten all candidate boards
-            var allCandidates = new List<Board>();
-            var groupOffsets = new int[candidateGroups.Count];
-            int offset = 0;
+            // 0-ply: batch evaluate all candidates (fast path)
+            var candidateGroups = new List<(int TrialIdx, List<Board> Candidates)>();
+            var forcedMoves = new List<(int TrialIdx, Board Board)>();
 
-            for (int g = 0; g < candidateGroups.Count; g++)
+            for (int i = 0; i < activeTrials.Count; i++)
             {
-                groupOffsets[g] = offset;
-                allCandidates.AddRange(candidateGroups[g].Candidates);
-                offset += candidateGroups[g].Candidates.Count;
+                int t = activeTrials[i];
+                var (d0, d1) = diceRolls[i];
+                var ml = _moveGen.GenerateMoves(trials[t].Board, d0, d1);
+
+                if (ml.Moves.Count <= 1)
+                {
+                    Board newBoard;
+                    if (ml.Moves.Count == 0)
+                        newBoard = trials[t].Board.Clone();
+                    else
+                        newBoard = PositionId.FromKey(ml.Moves[0].Key);
+                    newBoard.SwapSides();
+                    forcedMoves.Add((t, newBoard));
+                }
+                else
+                {
+                    var boards = new List<Board>(ml.Moves.Count);
+                    foreach (var move in ml.Moves)
+                        boards.Add(PositionId.FromKey(move.Key).Swapped());
+                    candidateGroups.Add((t, boards));
+                }
             }
 
-            // Batch evaluate
-            var allOutputs = BatchEvaluateAll(allCandidates);
-
-            // Step 4: For each trial, select best move
-            for (int g = 0; g < candidateGroups.Count; g++)
+            if (candidateGroups.Count > 0)
             {
-                int trialIdx = candidateGroups[g].TrialIdx;
-                int numCandidates = candidateGroups[g].Candidates.Count;
-                int baseOffset = groupOffsets[g];
+                var allCandidates = new List<Board>();
+                var groupOffsets = new int[candidateGroups.Count];
+                int offset = 0;
 
-                float bestEquity = float.NegativeInfinity;
-                int bestIdx = 0;
-
-                for (int c = 0; c < numCandidates; c++)
+                for (int g = 0; g < candidateGroups.Count; g++)
                 {
-                    var inverted = new float[Constants.NumOutputs].AsSpan();
-                    allOutputs[baseOffset + c].AsSpan(0, Constants.NumOutputs).CopyTo(inverted);
-                    Evaluator.InvertEvaluation(inverted);
-                    float eq = MatchEquityTable.MoneyEquity(inverted);
-
-                    if (eq > bestEquity)
-                    {
-                        bestEquity = eq;
-                        bestIdx = c;
-                    }
+                    groupOffsets[g] = offset;
+                    allCandidates.AddRange(candidateGroups[g].Candidates);
+                    offset += candidateGroups[g].Candidates.Count;
                 }
 
-                trials[trialIdx].Board = candidateGroups[g].Candidates[bestIdx];
-            }
-        }
+                var allOutputs = BatchEvaluateAll(allCandidates);
 
-        // Apply forced moves
-        foreach (var (t, board) in forcedMoves)
-            trials[t].Board = board;
+                for (int g = 0; g < candidateGroups.Count; g++)
+                {
+                    int trialIdx = candidateGroups[g].TrialIdx;
+                    int numCandidates = candidateGroups[g].Candidates.Count;
+                    int baseOffset = groupOffsets[g];
+
+                    float bestEquity = float.NegativeInfinity;
+                    int bestIdx = 0;
+
+                    for (int c = 0; c < numCandidates; c++)
+                    {
+                        var inverted = new float[Constants.NumOutputs].AsSpan();
+                        allOutputs[baseOffset + c].AsSpan(0, Constants.NumOutputs).CopyTo(inverted);
+                        Evaluator.InvertEvaluation(inverted);
+                        float eq = MatchEquityTable.MoneyEquity(inverted);
+
+                        if (eq > bestEquity)
+                        {
+                            bestEquity = eq;
+                            bestIdx = c;
+                        }
+                    }
+
+                    trials[trialIdx].Board = candidateGroups[g].Candidates[bestIdx];
+                }
+            }
+
+            foreach (var (t, board) in forcedMoves)
+                trials[t].Board = board;
+        }
 
         // Advance turn counter
         foreach (int t in activeTrials)
@@ -234,11 +271,11 @@ public sealed class TurnSynchronousRolloutEngine
 
         // Group by class and batch evaluate
         BatchEvalByClass(boards, outputs, nnIndices, PositionClass.Contact, _contactNet,
-            (b, inp) => _inputCalc.CalculateContactInputs(b, inp), Constants.NumContactInputs);
+            (b, inp) => _inputCalc.CalculateContactInputs(b, inp), _contactNet.InputCount);
         BatchEvalByClass(boards, outputs, nnIndices, PositionClass.Race, _raceNet,
-            (b, inp) => _inputCalc.CalculateRaceInputs(b, inp), Constants.NumRaceInputs);
+            (b, inp) => _inputCalc.CalculateRaceInputs(b, inp), _raceNet.InputCount);
         BatchEvalByClass(boards, outputs, nnIndices, PositionClass.Crashed, _crashedNet,
-            (b, inp) => _inputCalc.CalculateCrashedInputs(b, inp), Constants.NumCrashedInputs);
+            (b, inp) => _inputCalc.CalculateCrashedInputs(b, inp), _crashedNet.InputCount);
 
         return outputs;
     }

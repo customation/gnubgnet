@@ -25,17 +25,32 @@ namespace GnuBgNet.Gpu;
 /// </summary>
 public sealed class BreadthFirstEvaluator : IPositionEvaluator
 {
-    private const int NumRolls = 21;
-
     private readonly Evaluator _fallback;
     private readonly IMoveGenerator _moveGen;
     private readonly IInputCalculator _inputCalc;
     private readonly IBatchNeuralNetwork _contactNet;
     private readonly IBatchNeuralNetwork _raceNet;
     private readonly IBatchNeuralNetwork _crashedNet;
+    private readonly (int D0, int D1, float Weight)[] _diceRolls;
+    private readonly int _numRolls;
 
-    // Dice roll table: (d0, d1, weight) for all 21 distinct outcomes
-    private static readonly (int D0, int D1, float Weight)[] DiceRolls = BuildDiceRolls();
+    // Full dice: all 21 distinct outcomes (weights sum to 36)
+    private static readonly (int D0, int D1, float Weight)[] DiceRollsFull = BuildDiceRolls();
+
+    // Reduced "red" dice: 7 representative rolls (XG-style, ~3x speedup per ply).
+    // Covers the pip range with one double and six non-doubles.
+    // Weights adjusted so they sum to 36 (preserving probability ratios).
+    private static readonly (int D0, int D1, float Weight)[] DiceRollsRed =
+    [
+        (4, 4, 6.0f),    // representative double (avg pip, weight = 6 doubles total)
+        (6, 5, 6.0f),    // 11 pips
+        (6, 2, 6.0f),    // 8 pips
+        (5, 3, 4.0f),    // 8 pips (alternate)
+        (5, 1, 6.0f),    // 6 pips
+        (4, 2, 4.0f),    // 6 pips (alternate)
+        (3, 1, 4.0f),    // 4 pips
+    ];
+    // Weights: 6+6+6+4+6+4+4 = 36 ✓
 
     public BreadthFirstEvaluator(
         Evaluator fallback,
@@ -43,7 +58,8 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
         IInputCalculator inputCalc,
         IBatchNeuralNetwork contactNet,
         IBatchNeuralNetwork raceNet,
-        IBatchNeuralNetwork crashedNet)
+        IBatchNeuralNetwork crashedNet,
+        bool useReducedDice = false)
     {
         _fallback = fallback;
         _moveGen = moveGen;
@@ -51,6 +67,8 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
         _contactNet = contactNet;
         _raceNet = raceNet;
         _crashedNet = crashedNet;
+        _diceRolls = useReducedDice ? DiceRollsRed : DiceRollsFull;
+        _numRolls = _diceRolls.Length;
     }
 
     // --- IPositionEvaluator implementation ---
@@ -125,7 +143,7 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
     /// <summary>
     /// Evaluate multiple positions at n-ply using breadth-first search with batched NN eval.
     /// </summary>
-    private void EvaluatePositionsBfs(Board[] roots, int nPlies, out float[][] results)
+    internal void EvaluatePositionsBfs(Board[] roots, int nPlies, out float[][] results)
     {
         // Level 0: root positions
         var currentLevel = new BfsNode[roots.Length];
@@ -144,7 +162,7 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
         // The last level's evaluations (from ExpandLevel's batch eval) are the leaf values.
         // Backpropagate from leaves to roots.
         for (int ply = levels.Count - 1; ply > 0; ply--)
-            BackpropagateLevel(levels[ply], levels[ply - 1]);
+            BackpropagateLevel(levels[ply], levels[ply - 1], _numRolls);
 
         // Extract results
         results = new float[roots.Length][];
@@ -168,10 +186,10 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
             var parent = parents[p];
             if (parent.IsTerminal) continue;
 
-            for (int r = 0; r < NumRolls; r++)
+            for (int r = 0; r < _numRolls; r++)
             {
-                var (d0, d1, weight) = DiceRolls[r];
-                int groupKey = p * NumRolls + r;
+                var (d0, d1, weight) = _diceRolls[r];
+                int groupKey = p * _numRolls + r;
 
                 var ml = _moveGen.GenerateMoves(parent.Board, d0, d1);
 
@@ -204,10 +222,10 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
         BatchEvaluateBoards(candidates);
 
         // Step 3: Select best per (parent, roll) group
-        var nextLevel = new BfsNode[parents.Length * NumRolls];
+        var nextLevel = new BfsNode[parents.Length * _numRolls];
 
         // Initialize with negative infinity
-        var bestEquity = new float[parents.Length * NumRolls];
+        var bestEquity = new float[parents.Length * _numRolls];
         Array.Fill(bestEquity, float.NegativeInfinity);
 
         foreach (var cand in candidates)
@@ -234,14 +252,14 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
         for (int p = 0; p < parents.Length; p++)
         {
             if (!parents[p].IsTerminal) continue;
-            for (int r = 0; r < NumRolls; r++)
+            for (int r = 0; r < _numRolls; r++)
             {
-                int idx = p * NumRolls + r;
+                int idx = p * _numRolls + r;
                 nextLevel[idx] = new BfsNode
                 {
                     Board = parents[p].Board,
                     Outputs = parents[p].Outputs,
-                    DiceWeight = DiceRolls[r].Weight,
+                    DiceWeight = _diceRolls[r].Weight,
                     IsTerminal = true,
                 };
             }
@@ -253,7 +271,7 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
     /// <summary>
     /// Backpropagate: for each parent, average best-move scores across 21 rolls (weighted), inverted.
     /// </summary>
-    private static void BackpropagateLevel(BfsNode[] children, BfsNode[] parents)
+    private static void BackpropagateLevel(BfsNode[] children, BfsNode[] parents, int numRolls)
     {
         for (int p = 0; p < parents.Length; p++)
         {
@@ -261,9 +279,9 @@ public sealed class BreadthFirstEvaluator : IPositionEvaluator
 
             var output = new float[Constants.NumOutputs];
 
-            for (int r = 0; r < NumRolls; r++)
+            for (int r = 0; r < numRolls; r++)
             {
-                int childIdx = p * NumRolls + r;
+                int childIdx = p * numRolls + r;
                 var child = children[childIdx];
                 if (child.Outputs == null) continue;
 
