@@ -15,7 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\GnuBgNet\GnuBgNet.csproj" />
     <ProjectReference Include="..\GnuBgNet.Gpu\GnuBgNet.Gpu.csproj" />
-    <PackageReference Include="GammonBase.GnuBgApi" Version="0.1.25" />
+    <PackageReference Include="GammonBase.GnuBgApi" Version="0.1.33" />
   </ItemGroup>
 
 </Project>

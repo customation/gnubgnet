@@ -1044,19 +1044,25 @@ public static class CubeDecision
 
         float winProb = output[Constants.OutputWin];
 
+        // Utility() in eval.c: the dead-cube value prices gammons and
+        // backgammons at arGammonPrice, which SetCubeInfoMoney() sets to 0
+        // under the Jacoby rule while the cube is still centred.
+        float eqDead = jacoby && cubeOwner == -1
+            ? 2.0f * winProb - 1.0f
+            : MatchEquityTable.MoneyEquity(output);
+
         float rW, rL;
 
         if (winProb > epsilon)
             rW = 1.0f + (output[Constants.OutputWinGammon] + output[Constants.OutputWinBackgammon]) / winProb;
         else
-            return MatchEquityTable.MoneyEquity(output);
+            return eqDead;
 
         if (winProb < omepsilon)
             rL = 1.0f + (output[Constants.OutputLoseGammon] + output[Constants.OutputLoseBackgammon]) / (1.0f - winProb);
         else
-            return MatchEquityTable.MoneyEquity(output);
+            return eqDead;
 
-        float eqDead = MatchEquityTable.MoneyEquity(output);
         float eqLive = MoneyLive(rW, rL, winProb, cubeOwner, move, jacoby);
 
         return eqDead * (1.0f - cubeEfficiency) + eqLive * cubeEfficiency;

@@ -89,36 +89,36 @@ public class NativeVsManagedBenchmarks
     public void Native_Eval_0Ply_20Pos()
     {
         for (int i = 0; i < _positions0Ply.Length; i++)
-            _native.EvaluatePosition(_positions0Ply[i]);
+            _native.EvaluatePosition(_positions0Ply[i], GnubgApiContext.DefaultMoneyMatchId);
     }
 
     [Benchmark(Baseline = true)]
     public void Managed_Eval_0Ply_20Pos()
     {
         for (int i = 0; i < _positions0Ply.Length; i++)
-            _managed.EvaluatePosition(_positions0Ply[i]);
+            _managed.EvaluatePosition(_positions0Ply[i], GnubgApiContext.DefaultMoneyMatchId);
     }
 
     [Benchmark]
     public void Optimized_Eval_0Ply_20Pos()
     {
         for (int i = 0; i < _positions0Ply.Length; i++)
-            _managedOptimized.EvaluatePosition(_positions0Ply[i]);
+            _managedOptimized.EvaluatePosition(_positions0Ply[i], GnubgApiContext.DefaultMoneyMatchId);
     }
 
     // --- 2-ply: evaluate 1 unique position (no cache hits) ---
 
     [Benchmark]
     public GnubgEvaluationResult Native_Eval_2Ply()
-        => _native.EvaluatePositionPlied(_position2Ply, 2);
+        => _native.EvaluatePositionPlied(_position2Ply, 2, GnubgApiContext.DefaultMoneyMatchId);
 
     [Benchmark]
     public EvaluationResult Managed_Eval_2Ply()
-        => _managed.EvaluatePositionPlied(_position2Ply, 2);
+        => _managed.EvaluatePositionPlied(_position2Ply, 2, GnubgApiContext.DefaultMoneyMatchId);
 
     [Benchmark]
     public EvaluationResult Optimized_Eval_2Ply()
-        => _managedOptimized.EvaluatePositionPlied(_position2Ply, 2);
+        => _managedOptimized.EvaluatePositionPlied(_position2Ply, 2, GnubgApiContext.DefaultMoneyMatchId);
 
     /// <summary>
     /// Generate distinct mid-game positions by playing random moves from opening.

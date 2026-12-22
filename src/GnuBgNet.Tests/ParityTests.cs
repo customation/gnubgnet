@@ -79,11 +79,39 @@ public sealed class ParityFixture : IDisposable
 }
 
 /// <summary>
+/// Every test class that drives the native gnubg library belongs to this one
+/// collection. The library is a single instance per process (gnubg keeps its
+/// networks, caches and rollout state in globals), so two classes each
+/// initialising it and calling it in parallel corrupt each other: rollouts
+/// came back with a win probability of 1.0 and the run deadlocked. One
+/// collection means one fixture, one initialisation, and no parallel calls.
+/// </summary>
+[CollectionDefinition(Name)]
+public sealed class NativeEngineCollection : ICollectionFixture<ParityFixture>
+{
+    public const string Name = "Native gnubg engine";
+
+    /// <summary>
+    /// A money game with a centred cube and the Jacoby rule OFF: the same
+    /// game as <see cref="GnubgApiContext.DefaultMoneyMatchId"/> (which is a
+    /// Jacoby game) except for that one rule. The managed rollout always
+    /// plays without Jacoby, so the native side of a rollout comparison is
+    /// given this id; evaluations are compared under both.
+    /// </summary>
+    public static readonly string MoneyWithoutJacobyMatchId = MatchId.Encode(
+        die1: 0, die2: 0, turn: 1, resigned: 0, doubled: false,
+        move: 1, cubeOwner: -1, crawford: false,
+        matchTo: 0, score0: 0, score1: 0,
+        cube: 1, jacoby: false, gs: GameState.Playing);
+}
+
+/// <summary>
 /// Parity tests comparing the pure C# GnuBgNet engine against the native gnubgapi DLL.
 /// Both engines load the same weights/bearoff files and should produce identical results
 /// (within floating-point tolerance from float vs double differences).
 /// </summary>
-public sealed class ParityTests : IClassFixture<ParityFixture>
+[Collection(NativeEngineCollection.Name)]
+public sealed class ParityTests
 {
     private readonly ParityFixture _fixture;
 
@@ -129,8 +157,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePosition(positionId);
-        var managedResult = managed.EvaluatePosition(positionId);
+        var nativeResult = native.EvaluatePosition(positionId, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePosition(positionId, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.Equity, managedResult.Equity, EquityTolerance);
     }
@@ -141,8 +169,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePosition(positionId);
-        var managedResult = managed.EvaluatePosition(positionId);
+        var nativeResult = native.EvaluatePosition(positionId, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePosition(positionId, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.CubefulEquity, managedResult.CubefulEquity, EquityTolerance);
     }
@@ -153,8 +181,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePositionFull(positionId);
-        var managedResult = managed.EvaluatePositionFull(positionId);
+        var nativeResult = native.EvaluatePositionFull(positionId, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePositionFull(positionId, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.WinProbability, managedResult.WinProbability, ProbabilityTolerance);
         Assert.Equal(nativeResult.WinGammonProbability, managedResult.WinGammonProbability, ProbabilityTolerance);
@@ -169,8 +197,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePositionFull(positionId);
-        var managedResult = managed.EvaluatePositionFull(positionId);
+        var nativeResult = native.EvaluatePositionFull(positionId, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePositionFull(positionId, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.CubelessEquity, managedResult.CubelessEquity, EquityTolerance);
     }
@@ -181,9 +209,22 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePositionFull(positionId);
-        var managedResult = managed.EvaluatePositionFull(positionId);
+        var nativeResult = native.EvaluatePositionFull(positionId, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePositionFull(positionId, GnubgApiContext.DefaultMoneyMatchId);
 
+        Assert.Equal(nativeResult.CubefulEquity, managedResult.CubefulEquity, EquityTolerance);
+    }
+
+    [Theory]
+    [MemberData(nameof(MoneyPositions))]
+    public void EvaluatePositionFull_MoneyWithoutJacobyEquitiesMatchNative(string positionId)
+    {
+        var (managed, native) = GetEngines();
+
+        var nativeResult = native.EvaluatePositionFull(positionId, NativeEngineCollection.MoneyWithoutJacobyMatchId);
+        var managedResult = managed.EvaluatePositionFull(positionId, NativeEngineCollection.MoneyWithoutJacobyMatchId);
+
+        Assert.Equal(nativeResult.CubelessEquity, managedResult.CubelessEquity, EquityTolerance);
         Assert.Equal(nativeResult.CubefulEquity, managedResult.CubefulEquity, EquityTolerance);
     }
 
@@ -326,8 +367,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePositionPlied(positionId, plies);
-        var managedResult = managed.EvaluatePositionPlied(positionId, (int)plies);
+        var nativeResult = native.EvaluatePositionPlied(positionId, plies, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePositionPlied(positionId, (int)plies, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.Equity, managedResult.Equity, PliedEquityTolerance);
     }
@@ -338,8 +379,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePositionPlied(positionId, plies);
-        var managedResult = managed.EvaluatePositionPlied(positionId, (int)plies);
+        var nativeResult = native.EvaluatePositionPlied(positionId, plies, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePositionPlied(positionId, (int)plies, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.CubefulEquity, managedResult.CubefulEquity, PliedEquityTolerance);
     }
@@ -350,8 +391,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePositionFullPlied(positionId, plies);
-        var managedResult = managed.EvaluatePositionFullPlied(positionId, (int)plies);
+        var nativeResult = native.EvaluatePositionFullPlied(positionId, plies, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePositionFullPlied(positionId, (int)plies, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.WinProbability, managedResult.WinProbability, PliedProbabilityTolerance);
         Assert.Equal(nativeResult.WinGammonProbability, managedResult.WinGammonProbability, PliedProbabilityTolerance);
@@ -366,8 +407,8 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
     {
         var (managed, native) = GetEngines();
 
-        var nativeResult = native.EvaluatePositionFullPlied(positionId, plies);
-        var managedResult = managed.EvaluatePositionFullPlied(positionId, (int)plies);
+        var nativeResult = native.EvaluatePositionFullPlied(positionId, plies, GnubgApiContext.DefaultMoneyMatchId);
+        var managedResult = managed.EvaluatePositionFullPlied(positionId, (int)plies, GnubgApiContext.DefaultMoneyMatchId);
 
         Assert.Equal(nativeResult.CubelessEquity, managedResult.CubelessEquity, PliedEquityTolerance);
         Assert.Equal(nativeResult.CubefulEquity, managedResult.CubefulEquity, PliedEquityTolerance);
@@ -551,7 +592,7 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
             Rotate = false,  // Disable quasi-random until verified
         };
 
-        var nativeResult = native.RolloutPosition(positionId, settings: nativeSettings);
+        var nativeResult = native.RolloutPosition(positionId, NativeEngineCollection.MoneyWithoutJacobyMatchId, settings: nativeSettings);
         var managedResult = managed.RolloutPosition(positionId, managedSettings);
 
         Assert.Equal(nativeResult.WinProbability, managedResult.WinProbability, RolloutProbabilityTolerance);
@@ -590,7 +631,7 @@ public sealed class ParityTests : IClassFixture<ParityFixture>
             Rotate = false,
         };
 
-        var nativeResult = native.RolloutPosition(positionId, settings: nativeSettings);
+        var nativeResult = native.RolloutPosition(positionId, NativeEngineCollection.MoneyWithoutJacobyMatchId, settings: nativeSettings);
         var managedResult = managed.RolloutPosition(positionId, managedSettings);
 
         Assert.Equal(nativeResult.CubefulEquity, managedResult.CubefulEquity, RolloutEquityTolerance);

@@ -6,7 +6,8 @@ using GammonBase.Gnubg;
 
 namespace GnuBgNet.Tests;
 
-public class RolloutQuickTest : IClassFixture<ParityFixture>
+[Collection(NativeEngineCollection.Name)]
+public class RolloutQuickTest
 {
     private readonly ParityFixture _fixture;
     private readonly ITestOutputHelper _output;
@@ -52,7 +53,7 @@ public class RolloutQuickTest : IClassFixture<ParityFixture>
             Rotate = false,
         };
 
-        var nativeResult = native.RolloutPosition(positionId, settings: nativeSettings);
+        var nativeResult = native.RolloutPosition(positionId, NativeEngineCollection.MoneyWithoutJacobyMatchId, settings: nativeSettings);
         var managedResult = managed.RolloutPosition(positionId, managedSettings);
 
         _output.WriteLine($"[{label}] Native  Win: {nativeResult.WinProbability:F4}  WG: {nativeResult.WinGammonProbability:F4}  LG: {nativeResult.LoseGammonProbability:F4}  Eq: {nativeResult.CubelessEquity:F4}");
@@ -102,7 +103,7 @@ public class RolloutQuickTest : IClassFixture<ParityFixture>
             Rotate = false,
         };
 
-        var nativeResult = native.RolloutPosition(positionId, settings: nativeSettings);
+        var nativeResult = native.RolloutPosition(positionId, NativeEngineCollection.MoneyWithoutJacobyMatchId, settings: nativeSettings);
         var managedResult = managed.RolloutPosition(positionId, managedSettings);
 
         _output.WriteLine($"[{label}] Native  CfEq: {nativeResult.CubefulEquity:F4}  ClEq: {nativeResult.CubelessEquity:F4}");
@@ -153,7 +154,7 @@ public class RolloutQuickTest : IClassFixture<ParityFixture>
             Rotate = false,
         };
 
-        var nativeResult = native.RolloutPosition(positionId, settings: nativeSettings);
+        var nativeResult = native.RolloutPosition(positionId, NativeEngineCollection.MoneyWithoutJacobyMatchId, settings: nativeSettings);
         var managedResult = managed.RolloutPosition(positionId, managedSettings);
 
         _output.WriteLine($"[{label}] Native  CfEq: {nativeResult.CubefulEquity:F4}  ClEq: {nativeResult.CubelessEquity:F4}");
